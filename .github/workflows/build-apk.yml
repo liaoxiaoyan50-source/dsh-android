@@ -69,6 +69,7 @@ jobs:
           # 输入集指纹必须与种子制作时的算法逐字节一致（相对路径、排序顺序都进哈希）：
           # find 的三个起点 = build-rootfs.sh assets/repair-profile.mjs rootfs-plugin，在
           # dsh-android/ 目录下求值 —— 任何文件内容或清单变化都会让指纹失配 → 回退重建。
+          want_inputs="$(sed -n 's/^inputs_sha256=//p' dsh-android/assets/rootfs-seed.meta)"
           got_inputs="$( cd dsh-android && find build-rootfs.sh assets/repair-profile.mjs rootfs-plugin -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}' )"
           if [ "$got_inputs" != "$want_inputs" ]; then
             echo "rootfs inputs changed since seed was made: got $got_inputs want $want_inputs" >&2

@@ -58,7 +58,11 @@ jobs:
           want_sha="$(sed -n 's/^asset_sha256=//p' dsh-android/assets/rootfs-seed.meta)"
           want_inputs="$(sed -n 's/^inputs_sha256=//p' dsh-android/assets/rootfs-seed.meta)"
           git fetch --depth=1 origin rootfs-seed
-          git show FETCH_HEAD:dsh-android/assets/rootfs.tar.gz > dsh-android/assets/rootfs.tar.gz
+          # 种子在分支上是 64MB 分块(GitHub 单文件 100MB 上限),按名字序 cat 重组
+          rm -f dsh-android/assets/rootfs.tar.gz
+          for f in $(git ls-tree --name-only FETCH_HEAD dsh-android/assets/rootfs-v45.tar.gz.part- | sort); do
+            git show "FETCH_HEAD:$f" >> dsh-android/assets/rootfs.tar.gz
+          done
           got_sha="$(sha256sum dsh-android/assets/rootfs.tar.gz | awk '{print $1}')"
           if [ "$got_sha" != "$want_sha" ]; then
             echo "seed sha256 mismatch: got $got_sha want $want_sha" >&2

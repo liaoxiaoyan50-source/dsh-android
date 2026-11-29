@@ -58,9 +58,11 @@ jobs:
           want_sha="$(sed -n 's/^asset_sha256=//p' dsh-android/assets/rootfs-seed.meta)"
           want_inputs="$(sed -n 's/^inputs_sha256=//p' dsh-android/assets/rootfs-seed.meta)"
           git fetch --depth=1 origin rootfs-seed
-          # 种子在分支上是 64MB 分块(GitHub 单文件 100MB 上限),按名字序 cat 重组
+          # 种子在分支上是 64MB 分块(GitHub 单文件 100MB 上限),按名字序 cat 重组。
+          # 注意:ls-tree 的 path 参数是精确路径/目录前缀,不带通配——必须列目录再 grep
+          # (2026-11-29 实测:grep 半个文件名会得到空列表,重组静默失败)。
           rm -f dsh-android/assets/rootfs.tar.gz
-          for f in $(git ls-tree --name-only FETCH_HEAD dsh-android/assets/rootfs-v45.tar.gz.part- | sort); do
+          for f in $(git ls-tree --name-only FETCH_HEAD dsh-android/assets/ | grep '/rootfs-v45\.tar\.gz\.part-' | sort); do
             git show "FETCH_HEAD:$f" >> dsh-android/assets/rootfs.tar.gz
           done
           got_sha="$(sha256sum dsh-android/assets/rootfs.tar.gz | awk '{print $1}')"
@@ -97,6 +99,11 @@ jobs:
               apt-get update -qq
               DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
                 curl ca-certificates xz-utils python3 tzdata binutils unzip >/dev/null
+              # build-rootfs.sh 第 98 行的宿主侧 sanity 检查(rootfs/usr/local/bin/pnpm
+              # --version)会经包装脚本 exec 绝对路径 /usr/local/bin/node —— 那是 rootfs
+              # 内部路径,宿主容器里没有。提前放一个(初始悬空的)软链,解压后即生效。
+              # 不能改 build-rootfs.sh:会变输入集指纹、作废种子。
+              ln -sfn /work/rootfs/usr/local/bin/node /usr/local/bin/node
               bash /src/build-rootfs.sh
             '
           test -s dsh-android/assets/rootfs.tar.gz

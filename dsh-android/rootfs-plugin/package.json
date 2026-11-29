@@ -1,0 +1,13 @@
+{
+  "name": "@dsh-android/dsh-runtime-cache-route",
+  "version": "0.1.0",
+  "description": "Engine-side route plugin: /api/android/runtime-cache/{scan,execute} for the mobile dev-options panel",
+  "type": "module",
+  "main": "index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./package.json": "./package.json"
+  },
+  "license": "MIT",
+  "private": true
+}

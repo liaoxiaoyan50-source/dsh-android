@@ -1,0 +1,47 @@
+# ── 嵌套仓库 ──────────────────────────────────────────────
+# deepseek-harness-codearts 自身是独立 Git 仓库（origin: Gitee），
+# 由外层排除，避免被记录成无远端的 gitlink。它的版本管理用它自己的仓库。
+deepseek-harness-codearts/
+
+# ── 大体积产物（超 Gitee / GitHub 单文件 100MB 上限，不入库）──
+dsh-android/out/
+dsh-android/dsh.apk
+dsh-android/assets/rootfs.tar.gz
+*.idsig
+
+# ── 签名密钥 ─────────────────────────────────────────────
+# 不入库；用途与口令见 dsh-android/README.md
+dsh-android/dsh.keystore
+
+# ── 构建备份与工具状态 ────────────────────────────────────
+dsh-android/*.bak-*
+.writerHelper/
+# 构建备份：每轮调参留一个 dsh.apk.<tag>，实测每个 284~324MB，
+# 工作区曾累积约 9GB。不加这条会让首次提交撑爆仓库且推送必然失败。
+dsh-android/dsh.apk.*
+
+# rootfs 历史备份（v22/v23 等，每个 170~210MB）
+rootfs-backups/
+
+# 工具状态目录（编辑器/AI 工具缓存，非项目内容）
+.opencode/
+.zcode/
+
+# 外部 agent 仓库（与本案无关的第三方内容，2,107 个文件 / 40MB）
+agency-agents/
+
+# 构建中间产物（dsh-android/bin 实测 167MB，内含 resources.ap_ 等）
+dsh-android/bin/
+
+# aapt2 生成的 R.java / BuildConfig.java（每次 build.sh 重新生成）
+dsh-android/gen/
+
+# 工具自动备份的会话数据
+.backup/
+
+# 工作区历史快照（2026-10-13 的整包导出，402 文件 / 2.5MB，与当前内容重复）。
+# 需要留档时放在工作区即可，不必进版本历史。
+dsh-source-20261013.zip
+
+# 记忆工具的本地数据目录（非项目内容）
+.mnemon/

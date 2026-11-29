@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="ai.deepseek.dsh"
+    android:versionCode="2"
+    android:versionName="1.1">
+
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="28" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.DOWNLOAD_WITHOUT_NOTIFICATION" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Shizuku 客户端权限（来自 provider.aar 的 manifest）。
+         Shizuku 用它校验请求方身份；aapt2 直接打包不会合并 AAR 的 manifest，故手写。 -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+    <application
+        android:label="@string/app_name"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:hardwareAccelerated="true"
+        android:extractNativeLibs="true"
+        android:usesCleartextTraffic="true"
+        android:requestLegacyExternalStorage="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+
+
+        <!-- Shizuku V3 客户端标记（来自 provider.aar 的 manifest）：
+             Shizuku 靠它判定「这是支持 V3 协议的新客户端」，没有它不会纳入授权流程。 -->
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- android:stopWithTask="false"（2026-10-16）：划掉任务卡片时不销毁服务。
+             配合 DshService.onDestroy 不再杀引擎 + setsid/engine.log 解耦，引擎得以跨 App
+             存活，下次打开才能走「复用活引擎」的快路径（实测 357ms vs 冷启动 17s）。
+             用户显式停机走 "stop" action（引导页「关闭引擎」）。 -->
+        <service
+            android:name=".DshService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- 悬浮球 / 虚拟屏浮窗覆盖层（2026-10-15 新增）。
+             此前 setOverlayEnabled 只写偏好并硬编码 return false，没有任何浮窗实现；
+             setVdisplayFloatEnabled 同样只存偏好。两者现在共用这个服务。
+             需要 SYSTEM_ALERT_WINDOW（已在上面声明）。 -->
+        <service
+            android:name=".DshOverlayService"
+            android:exported="false" />
+
+        <!-- 虚拟屏只读浮窗（2026-10-15 新增，与上面的悬浮球是两个不同的东西）。
+             上游 VdisplayFloat.kt：显示虚拟屏画面小窗，只读、可拖动/收起、不销毁虚拟屏。
+             本机画面来自 agent_mobile_use 模块的 vd_server 帧文件。 -->
+        <service
+            android:name=".DshVdisplayFloat"
+            android:exported="false" />
+
+        <provider
+            android:name=".DshFileProvider"
+            android:authorities="ai.deepseek.dsh.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!-- 设备控制无障碍服务（2026-10-15 新增）。
+             此前本壳只有「打开无障碍设置」的按钮却没有服务声明，所以用户在
+             系统设置 → 无障碍 → 已下载的服务 里找不到开关。
+             注意 android:label 必须显式写死：系统设置列表里显示的就是它，
+             用 @string 引用在部分 ROM 上会显示成包名。 -->
+        <service
+            android:name=".DshAccessibilityService"
+            android:exported="true"
+            android:label="DSH 设备控制"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
+
+        <!-- Shizuku API 的 binder 引导 provider（2026-10-15）。
+             这是 Shizuku 与本应用之间【唯一的握手通道】：没有这条声明，Shizuku
+             根本不知道有应用要授权，其授权列表里就不会出现本应用。
+
+             ⚠️ 关键前提（曾经踩坑，勿删这句）：Shizuku 的 api/provider AAR **不含**
+             AIDL 生成的类（moe.shizuku.server.IShizukuService$Stub 等），官方靠
+             Gradle 的 `buildFeatures { aidl = true }` 生成。本工程的构建链是
+             javac + d8，因此那些类由 shizuku-aidl-gen/ 提供（源在 shizuku-aidl-src/，
+             用 aarch64 的 aidl 编译器 + platform34/framework.aidl 生成）。
+             缺了它们，装了 Shizuku 的设备会【启动即崩】——用户实测「图标闪一下就没了」，
+             因为 Shizuku 会主动拉起本进程来绑这个 provider，加载时立刻 NoClassDefFoundError。
+
+             permission 用 INTERACT_ACROSS_USERS_FULL 保护这个 exported provider
+             不被普通应用访问；Shizuku 自己提供 binder，且始终是唯一的授权主体。
+             authorities 必须写死包名：本工程用 aapt2 link 直接打包（无 Gradle），
+             ${applicationId} 占位符不会被替换。 -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="ai.deepseek.dsh.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+    </application>
+</manifest>

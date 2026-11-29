@@ -1,0 +1,6 @@
+# ── 换行符 ────────────────────────────────────────────────
+# 本机 core.autocrlf=true（Windows 默认），检出时会把文本文件转成 CRLF。
+# 但以下脚本要拷到 Android / Linux（rootfs Ubuntu）里执行，
+# CRLF 会让 shebang 变成 `/bin/bash^M` 而报 bad interpreter。
+# 故强制 LF，其余文件沿用默认行为。
+*.sh text eol=lf

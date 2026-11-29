@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DeepSeek Harness</string>
+
+    <!-- 无障碍服务：系统设置里显示的名称与说明（2026-10-15 新增） -->
+    <string name="a11y_service_label">DSH 设备控制</string>
+    <string name="a11y_service_summary">允许 DeepSeek Harness 读取屏幕内容并执行点击、滑动、输入</string>
+    <string name="a11y_service_description">开启后，DeepSeek Harness 可以读取当前屏幕上的控件信息，并代替你执行点击、滑动和文字输入。仅在你主动要求时才使用；关闭本服务即立即失效。</string>
+</resources>

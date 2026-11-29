@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  DSH 设备控制无障碍服务配置（2026-10-15 新建）。
+
+  参照官方 dsh-mobile-apk 的 accessibility_service_config.xml，按本壳实际需要裁剪：
+  只保留「读窗口内容 + 手势 + 截屏」三个能力面。
+
+  · typeWindowStateChanged / typeWindowContentChanged / typeViewScrolled：
+    只订阅三类用于判断「界面是否变了」的事件，不订阅文本变化等高频事件。
+  · canRetrieveWindowContent：读取当前窗口节点树（用于看界面）。
+  · canPerformGestures：无节点可点时用 dispatchGesture 做坐标兜底。
+  · canTakeScreenshot：API 30+ 的 takeScreenshot()——截屏不再依赖 root。
+  · flagReportViewIds：让 resource-id 可用。
+  · flagRetrieveInteractiveWindows：可读取弹窗/输入法等非活动窗口。
+  · notificationTimeout 200ms：系统级节流，避免事件风暴。
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault|flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
+    android:description="@string/a11y_service_description"
+    android:notificationTimeout="200"
+    android:summary="@string/a11y_service_summary" />

@@ -15,6 +15,9 @@ name: build-apk
 # · 签名密钥不入库（.gitignore 约定），走 Secret DSH_KEYSTORE_B64（dsh.keystore 的
 #   base64）。缺失时 build.sh 会现场生成新密钥 —— 那会改变签名、导致覆盖安装失败
 #   （必须先彻底卸载再装，数据全丢），所以缺 Secret 时构建照常完成但摘要里红字警告。
+# · 存储配额（2026-11-29 实测：私有仓免费档 500MB，Release 资产也计入）：
+#   种子放 rootfs-seed 分支（git 存储，不占 Actions 配额），APK 发布到固定 tag
+#   build-latest 的 Release 且每次先删旧份 —— 稳态占用恒 ≈ 一份 APK。
 on:
   workflow_dispatch:
   push:
@@ -24,7 +27,7 @@ on:
       - ".github/workflows/build-apk.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-apk-${{ github.ref }}
@@ -47,19 +50,15 @@ jobs:
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           echo "ROOTFS_VERSION=$ver"
 
-      - name: Try rootfs seed from Release
+      - name: Restore rootfs seed from git branch
         id: seed
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VER: ${{ steps.rootfsver.outputs.version }}
         continue-on-error: true
         run: |
           set -euo pipefail
-          want_asset="rootfs-v${VER}.tar.gz"
           want_sha="$(sed -n 's/^asset_sha256=//p' dsh-android/assets/rootfs-seed.meta)"
           want_inputs="$(sed -n 's/^inputs_sha256=//p' dsh-android/assets/rootfs-seed.meta)"
-          gh release download rootfs-seed --repo "$GITHUB_REPOSITORY" \
-            --pattern "$want_asset" --output dsh-android/assets/rootfs.tar.gz
+          git fetch --depth=1 origin rootfs-seed
+          git show FETCH_HEAD:dsh-android/assets/rootfs.tar.gz > dsh-android/assets/rootfs.tar.gz
           got_sha="$(sha256sum dsh-android/assets/rootfs.tar.gz | awk '{print $1}')"
           if [ "$got_sha" != "$want_sha" ]; then
             echo "seed sha256 mismatch: got $got_sha want $want_sha" >&2
@@ -146,6 +145,7 @@ jobs:
         run: |
           set -euo pipefail
           bash build.sh 2>&1 | tee build.log
+          test -s out/dsh.apk
 
       - name: Build summary
         if: always()
@@ -161,20 +161,27 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload APK artifact
+      - name: Publish APK to build-latest release
         if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: dsh-apk-${{ steps.rootfsver.outputs.version }}-${{ github.run_number }}
-          path: dsh-android/out/dsh.apk
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Upload build log on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log-${{ github.run_number }}
-          path: dsh-android/build.log
-          if-no-files-found: ignore
-          retention-days: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ver="$(grep -oP 'ROOTFS_VERSION = "\K[0-9]+' dsh-android/java/ai/deepseek/dsh/DshService.java)"
+          code="$(grep -oP 'android:versionCode="\K[0-9]+' dsh-android/AndroidManifest.xml)"
+          vname="$(grep -oP 'android:versionName="\K[^"]+' dsh-android/AndroidManifest.xml)"
+          # 固定 tag 覆盖式发布:先删旧份再传新的,稳态只占一份 APK 的存储配额
+          gh release delete build-latest --cleanup-tag --yes 2>/dev/null || true
+          gh release create build-latest \
+            "dsh-android/out/dsh.apk#dsh-rootfs${ver}-vc${code}-${vname}.apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "DSH APK(v${vname} / rootfs v${ver} / run ${{ github.run_number }})" \
+            --notes "云构建产物。覆盖安装用(签名与真机一致)。构建日志 build.log 同附。
+            - 提交: ${{ github.sha }}
+            - rootfs 来源: ${{ steps.seed.outcome == 'success' && 'git 分支种子(与真机审计字节一致)' || 'QEMU 重建' }}"
+          gh release upload build-latest dsh-android/build.log --repo "$GITHUB_REPOSITORY" || true
+          # gh 的 #label 改名在部分版本上会静默失效(2026-11-29 实测),统一用 API 兜底改名
+          aid="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/build-latest" --jq '.assets[0].id')"
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$aid" \
+            -f name="dsh-rootfs${ver}-vc${code}-${vname}.apk" --jq '.name'
+          echo "published: $(gh release view build-latest --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"

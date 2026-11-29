@@ -181,13 +181,35 @@ jobs:
           ver="$(grep -oP 'ROOTFS_VERSION = "\K[0-9]+' dsh-android/java/ai/deepseek/dsh/DshService.java)"
           code="$(grep -oP 'android:versionCode="\K[0-9]+' dsh-android/AndroidManifest.xml)"
           vname="$(grep -oP 'android:versionName="\K[^"]+' dsh-android/AndroidManifest.xml)"
-          # APK 走 git 分支交付(Git 存储不计 Actions/Release 配额):孤儿单提交 force-push
+          # APK 走 git 分支交付(Git 存储不计 Actions/Release 配额):孤儿单提交 force-push。
+          # APK >100MB 触发单文件上限(2026-11-29 实测),所以也分块:64MB × N + sha256 清单,
+          # 取用时 cat 重组后核对清单哈希。
           rm -rf /tmp/apkrepo && git init -q /tmp/apkrepo && cd /tmp/apkrepo
           git config user.email "build-bot@github-actions" && git config user.name "build-bot"
-          AB=$(git hash-object -w "$GITHUB_WORKSPACE/dsh-android/out/dsh.apk")
-          git update-index --add --cacheinfo 100644,$AB,dsh.apk
-          TREE=$(git write-tree)
-          CI_SHA=$(git commit-tree $TREE -m "APK build run ${{ github.run_number }} (rootfs v${ver}, vc${code} ${vname})")
+          APK="$GITHUB_WORKSPACE/dsh-android/out/dsh.apk"
+          SHA256=$(sha256sum "$APK" | awk '{print $1}')
+          split -b 64M -d -a 2 "$APK" dsh.apk.part-
+          ENTRIES=/tmp/apk-entries.txt
+          : > "$ENTRIES"
+          for f in dsh.apk.part-*; do
+            B=$(git hash-object -w "$f")
+            echo "$f $B" >> "$ENTRIES"
+          done
+          SB=$(printf '%s\n' "$SHA256" | git hash-object --stdin)
+          echo "dsh.apk.sha256 $SB" >> "$ENTRIES"
+          { printf '{"tree":['
+            first=1
+            while IFS=' ' read -r p s; do
+              [ $first = 1 ] || printf ',' >> /tmp/apk-tree.json
+              printf '{"path":"%s","mode":"100644","type":"blob","sha":"%s"}' "$p" "$s" >> /tmp/apk-tree.json
+              first=0
+            done < "$ENTRIES"
+            printf ']}' >> /tmp/apk-tree.json
+          }
+          TREE=$(curl -s -X POST -H "Authorization: Bearer ${GH_TOKEN}" -H "content-type: application/json" \
+            --data-binary @/tmp/apk-tree.json "https://api.github.com/repos/$GITHUB_REPOSITORY/git/trees" \
+            | grep -oE '"sha": *"[0-9a-f]{40}"' | head -1 | sed 's/.*: *"//; s/"//')
+          CI_SHA=$(git commit-tree $TREE -m "APK build run ${{ github.run_number }} (rootfs v${ver}, vc${code} ${vname}; 分块+sha256 清单)")
           git push "https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" \
             "$CI_SHA:refs/heads/builds" --force
-          echo "APK published to builds branch: $CI_SHA (取用: git fetch origin builds && git show FETCH_HEAD:dsh.apk > dsh.apk)"
+          echo "APK published to builds branch: $CI_SHA (取用: git fetch origin builds 后对 dsh.apk.part-* 按 cat 重组并核对 dsh.apk.sha256)"

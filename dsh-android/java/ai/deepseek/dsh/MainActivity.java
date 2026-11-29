@@ -234,7 +234,8 @@ public class MainActivity extends Activity implements DshRuntime.Listener {
         settings.setDisplayZoomControls(false);
         // textZoom 刻意不设：官方 WebViewShim 注明「0.13.3 起持久化退役，
         // 上游 ui-theme 的 fontSize 原生管内容字号；新增调用点不要自行加回」。
-        // 上面 baseline 的「跟随系统深色」在本壳由 inject.js 的主题桥接管，故不在此重复。
+        // （2026-11-29 更正：本壳 inject.js 从未有「主题桥」——深色跟随由 WebView
+        //   默认与上游 ui-theme 负责；旧注释提到的不存在的机制已删，避免误导排查。）
 
         // ⚠️ 2026-10-15 恢复：这一整块 WebViewClient 在上一轮替换 WebView 设置时被误删
         // （替换区间从 WebSettings 一直吃到 setWebChromeClient，把中间的它一起吃掉了）。
@@ -260,6 +261,11 @@ public class MainActivity extends Activity implements DshRuntime.Listener {
                     startDownload(url, null, null);
                     return true;
                 }
+                // 移动适配 v2:网关 origin 与引擎同源同等对待(这是专用移动页自己)
+                String gatewayOrigin = GatewayBootstrap.knownOrigin(MainActivity.this);
+                if (gatewayOrigin != null && url.startsWith(gatewayOrigin)) {
+                    return false;
+                }
                 // 引擎同源页面：留在 WebView 内（这是主 UI 自己）
                 if (isEngineSource(url)) {
                     return false;
@@ -283,6 +289,21 @@ public class MainActivity extends Activity implements DshRuntime.Listener {
                 }
                 view.evaluateJavascript(js, null);
                 DshLog.line("[inject] injected " + js.length() + " bytes");
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler,
+                                           android.net.http.SslError error) {
+                // 移动适配 v2:网关是自签 TLS(非 loopback 监听强制 TLS)。
+                // 只对已知网关 origin 放行,其余一律取消(维持默认安全姿态)。
+                String gatewayOrigin = GatewayBootstrap.knownOrigin(MainActivity.this);
+                String errUrl = error.getUrl() == null ? "" : error.getUrl();
+                if (gatewayOrigin != null && errUrl.startsWith(gatewayOrigin)) {
+                    DshLog.line("[gateway] ssl self-signed accepted for gateway origin");
+                    handler.proceed();
+                    return;
+                }
+                handler.cancel();
             }
         });
         root.addView(webView, new FrameLayout.LayoutParams(
@@ -500,7 +521,20 @@ public class MainActivity extends Activity implements DshRuntime.Listener {
             webView.setVisibility(View.VISIBLE);
             if (!urlLoaded) {
                 urlLoaded = true;
-                webView.loadUrl(url);
+                // 移动适配 v2（2026-11-29）：优先走 dsh-mobile 的 mobile-access 网关
+                // （专用移动页只由网关签发，3080 裸页永远是 stock 桌面布局）。
+                // 引导任何一步失败都回调 null → 原样加载 3080，绝不比现状更差。
+                final String engineUrl = url;
+                GatewayBootstrap.run(this, new GatewayBootstrap.Listener() {
+                    @Override
+                    public void onReady(String gatewayUrl) {
+                        if (!urlLoaded) return; // 引导期间状态又刷新过：以最新一次为准
+                        webView.loadUrl(gatewayUrl != null ? gatewayUrl : engineUrl);
+                        if (gatewayUrl != null) {
+                            DshLog.line("[gateway] WebView -> " + gatewayUrl);
+                        }
+                    }
+                });
             }
         } else {
             overlay.setVisibility(View.VISIBLE);

@@ -29,7 +29,7 @@ public class DshService extends Service {
     private static final String CHANNEL_ID = "dsh-runtime";
     private static final int NOTIFICATION_ID = 1;
     private static final String ROOTFS_MARKER = ".dsh-rootfs-version";
-    private static final String ROOTFS_VERSION = "45";
+    private static final String ROOTFS_VERSION = "46";
     /** 本轮引擎 pid 落盘文件。跨 App 进程死亡（LMK / 被 SIGKILL）也能认出上一任引擎。 */
     private static final String ENGINE_PID_FILE = "dsh-engine.pid";
     /**

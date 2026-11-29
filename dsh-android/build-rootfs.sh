@@ -432,7 +432,7 @@ cp "$ROOT/assets/repair-profile.mjs" rootfs/opt/dsh/repair-profile.mjs
 # 社区 dsh-mobile（2026-11-19 起用 0.8.13）以 dsh 0.2.2-rc.5 为验证目标，
 # 提供整套触屏布局（会话抽屉 / 设置 / 输入栏 / 提问卡片），故切换过去。
 # ui-responsive 仍随包保留但在 cordis.patch.yml 里 disabled，便于回退对比。
-DMM_VER="${DMM_VER:-0.8.13}"
+DMM_VER="${DMM_VER:-0.9.3}"
 DMM_STAGE="$WORK/dsh-mobile-stage"
 # ⚠️ 缓存必须绑定版本（与上面 dsh-node_modules 的 .dsh-ver 同理）：
 #   原实现只判断目录存在，改了 DMM_VER 而旧缓存还在时会【静默打出旧版本】。
@@ -456,12 +456,17 @@ if [ -d "$DMM_STAGE/node_modules/dsh-mobile" ]; then
   for d in "$DMM_STAGE"/node_modules/*; do
     b="$(basename "$d")"
     [ "$b" = "dsh-mobile" ] && continue
+    # 0.9.x 起 Funnel 二进制从 bin/ 改为 optional 包（dsh-mobile-funnel-<platform>，
+    # npm 按 os/cpu 只装本平台一份）。本壳只在本机 WebView 里用它的布局，不启用
+    # 远程通道（与 bin/ 裁剪同一政策），不拷贝，省约 20MB。
+    [ "${b#dsh-mobile-funnel-}" != "$b" ] && continue
     cp -a "$d" "$DMM_DST/node_modules/" 2>/dev/null || true
   done
   # bin/ 是 Tailscale Funnel 的三平台隧道二进制（win32-x64 / linux-x64 / linux-arm64，
   # 合计 64MB）。本壳只在本机 WebView 里用它的布局，不启用远程通道，删掉省 64MB。
   rm -rf "$DMM_DST/bin"
-  echo "    已内置 dsh-mobile $DMM_VER（$(du -sh "$DMM_DST" | cut -f1)，已裁 tunnel bin/）"
+  rm -rf "$DMM_DST/node_modules/dsh-mobile-funnel-"*
+  echo "    已内置 dsh-mobile $DMM_VER（$(du -sh "$DMM_DST" | cut -f1)，已裁 tunnel bin/ 与 funnel 包）"
 else
   echo "    !! dsh-mobile 未准备成功；移动布局会退回旧插件（ui-responsive）"
 fi

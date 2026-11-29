@@ -181,27 +181,13 @@ jobs:
           ver="$(grep -oP 'ROOTFS_VERSION = "\K[0-9]+' dsh-android/java/ai/deepseek/dsh/DshService.java)"
           code="$(grep -oP 'android:versionCode="\K[0-9]+' dsh-android/AndroidManifest.xml)"
           vname="$(grep -oP 'android:versionName="\K[^"]+' dsh-android/AndroidManifest.xml)"
-          # APK 走 git 分支交付(Git 存储不计 Actions/Release 配额):
-          # 孤儿单提交 force-push,取用时 git show FETCH_HEAD:dsh.apk
-          rm -rf /tmp/builds && mkdir -p /tmp/builds
-          if git fetch --depth=1 origin builds 2>/dev/null; then
-            git checkout -q -B builds FETCH_HEAD
-          else
-            git checkout -q --orphan builds
-            git rm -rqf --cached . 2>/dev/null || true
-          fi
-          cp dsh-android/out/dsh.apk /tmp/builds/dsh.apk
-          git add -f /tmp/builds/dsh.apk 2>/dev/null || git add -f dsh.apk
-          git checkout -q -- /dev/null 2>/dev/null || true
-          # 用独立索引构建孤儿树(不动工作区)
-          export GIT_INDEX_FILE=/tmp/apk-idx
-          rm -f /tmp/apk-idx
-          AB=$(git hash-object -w /tmp/builds/dsh.apk)
-          LB=$(git hash-object -w dsh-android/build.log 2>/dev/null || echo "")
+          # APK 走 git 分支交付(Git 存储不计 Actions/Release 配额):孤儿单提交 force-push
+          rm -rf /tmp/apkrepo && git init -q /tmp/apkrepo && cd /tmp/apkrepo
+          git config user.email "build-bot@github-actions" && git config user.name "build-bot"
+          AB=$(git hash-object -w "$GITHUB_WORKSPACE/dsh-android/out/dsh.apk")
           git update-index --add --cacheinfo 100644,$AB,dsh.apk
-          if [ -n "$LB" ]; then git update-index --add --cacheinfo 100644,$LB,build.log; fi
           TREE=$(git write-tree)
-          CI=$(git commit-tree $TREE -m "APK build run ${{ github.run_number }} (rootfs v${ver}, vc${code} ${vname})")
-          unset GIT_INDEX_FILE
-          git push "https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" "$CI:refs/heads/builds" --force
-          echo "APK published to builds branch: $CI (取用: git fetch origin builds && git show FETCH_HEAD:dsh.apk > dsh.apk)"
+          CI_SHA=$(git commit-tree $TREE -m "APK build run ${{ github.run_number }} (rootfs v${ver}, vc${code} ${vname})")
+          git push "https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" \
+            "$CI_SHA:refs/heads/builds" --force
+          echo "APK published to builds branch: $CI_SHA (取用: git fetch origin builds && git show FETCH_HEAD:dsh.apk > dsh.apk)"

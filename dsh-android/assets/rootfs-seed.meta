@@ -1,0 +1,9 @@
+asset_sha256=84a886d07814b24ba090648fd167d00cf1d95062420edb569e85d3e0db6bc102
+asset_bytes=271389285
+rootfs_version=45
+# rootfs 生成输入集指纹：build-rootfs.sh + assets/repair-profile.mjs + rootfs-plugin/**
+# 任一变化即视为种子过期，云构建回退 QEMU 重建（见 .github/workflows/build-apk.yml）。
+inputs_sha256=a84cd7dcf3f39134890fbcc885ee7dd1d8d7aeecc95a167980765b6cc880de30
+seeded_at=2026-11-29
+# 来源：2026-11-25 本机 arm64 构建、2026-11-26 真机全新安装验证、
+# 2026-11-29 端到端审计三点 sha256 闭环（与设备 rootfs 副本一致）。

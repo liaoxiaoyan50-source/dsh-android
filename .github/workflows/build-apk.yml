@@ -76,6 +76,12 @@ jobs:
           echo "seed=hit" >> "$GITHUB_OUTPUT"
           echo "seed sha256 verified: $got_sha"
 
+      - name: Set up QEMU (arm64 emulation for fallback rebuild)
+        if: steps.seed.outcome == 'failure'
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - name: Rebuild rootfs in arm64 container (fallback)
         if: steps.seed.outcome == 'failure'
         run: |

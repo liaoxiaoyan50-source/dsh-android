@@ -255,6 +255,9 @@ public final class GatewayBootstrap {
 
     private static HttpsURLConnection gatewayConnection(String spec) throws Exception {
         HttpsURLConnection c = (HttpsURLConnection) new URL(spec).openConnection();
+        // 网关的 assertExternalTrust 对 POST 强制 Origin 与策略 origin 一致
+        // (2026-11-29 实测:缺 Origin → 403 forbidden)
+        c.setRequestProperty("Origin", originOf(spec));
         c.setSSLSocketFactory(trustAllFactory());
         c.setHostnameVerifier(new HostnameVerifier() {
             @Override

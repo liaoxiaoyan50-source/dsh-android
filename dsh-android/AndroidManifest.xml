@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="ai.deepseek.dsh"
-    android:versionCode="2"
-    android:versionName="1.1">
+    android:versionCode="3"
+    android:versionName="1.2">
 
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="28" />
 
@@ -16,6 +16,8 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.DOWNLOAD_WITHOUT_NOTIFICATION" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 保活 v2（2026-11-29）：开机自启。DshBootReceiver 收 BOOT_COMPLETED 后拉起 DshService。 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Shizuku 客户端权限（来自 provider.aar 的 manifest）。
          Shizuku 用它校验请求方身份；aapt2 直接打包不会合并 AAR 的 manifest，故手写。 -->
@@ -49,6 +51,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 保活 v2（2026-11-29）：开机自启 receiver。受 engineAutoStart 偏好门控
+             （引导页「关闭引擎」写 false），stopped-state 约定见 DshBootReceiver 注释。 -->
+        <receiver
+            android:name=".DshBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <!-- android:stopWithTask="false"（2026-10-16）：划掉任务卡片时不销毁服务。
              配合 DshService.onDestroy 不再杀引擎 + setsid/engine.log 解耦，引擎得以跨 App

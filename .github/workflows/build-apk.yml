@@ -1,0 +1,174 @@
+name: build-apk
+
+# DSH 壳 APK 云构建（2026-11-29 新增）。
+#
+# 设计要点（读它之前先读 build-rootfs.sh 头部与 build.sh 头部的注释）：
+# · 本构建链原生面向 arm64 Linux（rootfs 里的 npm 必须以 arm64 执行），
+#   GitHub ubuntu-latest 是 x86_64 —— 所以 rootfs 不在 runner 上直接重建。
+# · 正常路径：rootfs 用【种子资产】（GitHub Release 上的 rootfs-v<ROOTFS_VERSION>.tar.gz，
+#   即 2026-11-25 本机 arm64 构建、2026-11-29 审计三点闭环验证过的那份 v45）。
+#   只有种子缺失 / sha256 对不上 / rootfs 输入集变化时，才回退 QEMU arm64 容器重建。
+#   这正是「上次构建移动适配有问题」的解法：不再让云上重新生成 rootfs，
+#   与真机验证过的字节保持一致（assets/rootfs-seed.meta 是校验凭据）。
+# · APK 组装（aapt2/javac/d8/zipalign/apksigner）在 x86_64 上跑官方 build-tools r34，
+#   工具路径全部经 build.sh 的 DSH_* 环境变量注入。
+# · 签名密钥不入库（.gitignore 约定），走 Secret DSH_KEYSTORE_B64（dsh.keystore 的
+#   base64）。缺失时 build.sh 会现场生成新密钥 —— 那会改变签名、导致覆盖安装失败
+#   （必须先彻底卸载再装，数据全丢），所以缺 Secret 时构建照常完成但摘要里红字警告。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "dsh-android/**"
+      - ".github/workflows/build-apk.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve ROOTFS_VERSION
+        id: rootfsver
+        run: |
+          ver="$(grep -oP 'ROOTFS_VERSION = "\K[0-9]+' dsh-android/java/ai/deepseek/dsh/DshService.java)"
+          echo "version=$ver" >> "$GITHUB_OUTPUT"
+          echo "ROOTFS_VERSION=$ver"
+
+      - name: Try rootfs seed from Release
+        id: seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ steps.rootfsver.outputs.version }}
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          want_asset="rootfs-v${VER}.tar.gz"
+          want_sha="$(sed -n 's/^asset_sha256=//p' dsh-android/assets/rootfs-seed.meta)"
+          want_inputs="$(sed -n 's/^inputs_sha256=//p' dsh-android/assets/rootfs-seed.meta)"
+          gh release download rootfs-seed --repo "$GITHUB_REPOSITORY" \
+            --pattern "$want_asset" --output dsh-android/assets/rootfs.tar.gz
+          got_sha="$(sha256sum dsh-android/assets/rootfs.tar.gz | awk '{print $1}')"
+          if [ "$got_sha" != "$want_sha" ]; then
+            echo "seed sha256 mismatch: got $got_sha want $want_sha" >&2
+            exit 1
+          fi
+          # 输入集指纹必须与种子制作时的算法逐字节一致（相对路径、排序顺序都进哈希）：
+          # find 的三个起点 = build-rootfs.sh assets/repair-profile.mjs rootfs-plugin，在
+          # dsh-android/ 目录下求值 —— 任何文件内容或清单变化都会让指纹失配 → 回退重建。
+          got_inputs="$( cd dsh-android && find build-rootfs.sh assets/repair-profile.mjs rootfs-plugin -type f | sort | xargs sha256sum | sha256sum | awk '{print $1}' )"
+          if [ "$got_inputs" != "$want_inputs" ]; then
+            echo "rootfs inputs changed since seed was made: got $got_inputs want $want_inputs" >&2
+            exit 1
+          fi
+          echo "seed=hit" >> "$GITHUB_OUTPUT"
+          echo "seed sha256 verified: $got_sha"
+
+      - name: Rebuild rootfs in arm64 container (fallback)
+        if: steps.seed.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          rm -f dsh-android/assets/rootfs.tar.gz
+          docker run --rm --privileged --platform linux/arm64 \
+            -v "$PWD/dsh-android:/src" -v "$PWD/.rfwork:/work" -w /work \
+            ubuntu:24.04 bash -lc '
+              set -euo pipefail
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+                curl ca-certificates xz-utils python3 tzdata binutils unzip >/dev/null
+              bash /src/build-rootfs.sh
+            '
+          test -s dsh-android/assets/rootfs.tar.gz
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Fetch official build-tools r34 + android.jar (x86_64 host)
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -sSL --retry 5 --retry-all-errors -o bt.zip \
+            "https://dl.google.com/android/repository/build-tools_r34-linux.zip"
+          unzip -oq bt.zip -d bt
+          btdir="$(find bt -maxdepth 1 -type d -name 'android-*' | head -1)"
+          test -x "$btdir/aapt2" && test -f "$btdir/lib/d8.jar"
+          curl -sSL --retry 5 --retry-all-errors -o platform.zip \
+            "https://dl.google.com/android/repository/platform-34-ext7_r03.zip"
+          unzip -oq platform.zip -d platform
+          test -f platform/android-34/android.jar
+          {
+            echo "DSH_BT=$RUNNER_TEMP/$btdir"
+            echo "DSH_AAPT2=$RUNNER_TEMP/$btdir/aapt2"
+            echo "DSH_ZIPALIGN=$RUNNER_TEMP/$btdir/zipalign"
+            echo "DSH_D8_JAR=$RUNNER_TEMP/$btdir/lib/d8.jar"
+            echo "DSH_APKSIGNER_JAR=$RUNNER_TEMP/$btdir/lib/apksigner.jar"
+            echo "DSH_ANDROID_JAR=$RUNNER_TEMP/platform/android-34/android.jar"
+            echo "DSH_JDK=$JAVA_HOME"
+            echo "DSH_LD_LIBRARY_PATH="
+            echo "DSH_SDK=$RUNNER_TEMP/sdk"
+          } >> "$GITHUB_ENV"
+
+      - name: Restore signing keystore from Secret
+        env:
+          DSH_KEYSTORE_B64: ${{ secrets.DSH_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$DSH_KEYSTORE_B64" ]; then
+            printf '%s' "$DSH_KEYSTORE_B64" | base64 -d > dsh-android/dsh.keystore
+            echo "keystore restored from secret ($(wc -c < dsh-android/dsh.keystore) bytes)"
+          else
+            echo "::warning::DSH_KEYSTORE_B64 未配置 —— 将现场生成新签名密钥，覆盖安装会失败（签名不一致），安装前需彻底卸载。"
+          fi
+
+      - name: Build APK
+        working-directory: dsh-android
+        run: |
+          set -euo pipefail
+          bash build.sh 2>&1 | tee build.log
+
+      - name: Build summary
+        if: always()
+        run: |
+          {
+            echo "## DSH APK 构建（ROOTFS_VERSION ${{ steps.rootfsver.outputs.version }}）"
+            echo
+            echo "- rootfs 来源: seed=${{ steps.seed.outcome == 'success' && 'Release 种子(与真机验证过的字节一致)' || 'QEMU 重建' }}"
+            if [ -f dsh-android/out/dsh.apk ]; then
+              echo "- APK: $(du -h dsh-android/out/dsh.apk | awk '{print $1}')"
+            else
+              echo "- **构建失败**,见 build 日志"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsh-apk-${{ steps.rootfsver.outputs.version }}-${{ github.run_number }}
+          path: dsh-android/out/dsh.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_number }}
+          path: dsh-android/build.log
+          if-no-files-found: ignore
+          retention-days: 30

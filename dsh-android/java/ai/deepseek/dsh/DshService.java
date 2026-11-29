@@ -75,6 +75,21 @@ public class DshService extends Service {
                     // 引擎已与 App 解耦（setsid + 输出落文件），p.destroy() 只能收掉那个早已
                     // 退出的 launcher，收不掉真正的引擎 —— 必须按 pid 显式 kill。
                     killEngineByPidFile();
+                    // 保活 v2（2026-11-29）：杀完必须确认真的死了。「重启按钮无效」历史上
+                    // 出过两种成因（见 killEngineByPidFile 注释）：pid 探测失败不 kill、
+                    // 兜底 pkill 也可能被竞态抢空。这里最多确认 3 轮，每轮 pkill 兜底，
+                    // 全程 pgrep 只回一行，不会拖慢重启。
+                    for (int i = 0; i < 3; i++) {
+                        String rem = runSu("pgrep -f 'dsh/lib/bin[.]js' 2>/dev/null | tr '\\n' ' '", 10);
+                        if (rem == null || rem.trim().length() == 0) {
+                            DshLog.line("[restart] engine confirmed dead (round " + (i + 1) + ")");
+                            break;
+                        }
+                        DshLog.line("[restart] 引擎仍存活（" + rem.trim() + "），pkill 兜底第 "
+                                + (i + 1) + " 轮");
+                        killEngineByPattern();
+                    }
+                    EngineProbe.clearLaunchUrl(DshService.this);
                     Process p = process;
                     if (p != null) {
                         p.destroy();
@@ -91,6 +106,10 @@ public class DshService extends Service {
                         worker = newBootstrapThread();
                         worker.start();
                     }
+                    // 保活 v2：显式重启 = 用户要引擎跑，写回自启偏好并恢复自愈线程。
+                    getSharedPreferences("dsh-shell", MODE_PRIVATE).edit()
+                            .putBoolean("engineAutoStart", true).apply();
+                    startKeeperIfDead();
                 }
             }, "dsh-restart");
             restart.start();
@@ -103,6 +122,11 @@ public class DshService extends Service {
                 public void run() {
                     stopping = true;
                     killEngineByPidFile();
+                    // 保活 v2（2026-11-29）：显式关机要「关得住」—— 写下偏好，
+                    // 开机自启与死亡自愈看到 false 都不再拉起，直到用户再次打开 App
+                    // （默认分支会写回 true）。这就是「换一种保活」与用户意图不打架的关键。
+                    getSharedPreferences("dsh-shell", MODE_PRIVATE).edit()
+                            .putBoolean("engineAutoStart", false).apply();
                     stopSelf();
                 }
             }, "dsh-stop");
@@ -116,6 +140,11 @@ public class DshService extends Service {
                 worker.start();
             }
         }
+        // 保活 v2：走到默认分支 = 有人明确要引擎跑（打开 App / 开机自启 / 系统重建），
+        // 写回自启偏好并确保自愈线程在场。
+        getSharedPreferences("dsh-shell", MODE_PRIVATE).edit()
+                .putBoolean("engineAutoStart", true).apply();
+        startKeeperIfDead();
         return START_STICKY;
     }
 
@@ -148,6 +177,120 @@ public class DshService extends Service {
         }, "dsh-bootstrap");
         t.setDaemon(false);
         return t;
+    }
+
+    // ------------------------------------------------------------------
+    // 保活 v2 · 死亡自愈（2026-11-29）
+    // ------------------------------------------------------------------
+
+    /** 自愈线程；onStartCommand 的默认分支与 restart 分支确保它在场。 */
+    private volatile Thread keeper;
+
+    /**
+     * 保活 v2 的「自愈」半边：引擎跑起来之后由它看守，死了就按有界策略拉回来。
+     *
+     * <p><b>与旧保活的关系</b>：旧机制（setsid 解耦 + START_STICKY + 复用活引擎）
+     * 只保证引擎<b>跨 App 存活</b>；引擎进程本身崩了没人管，用户只能打开 App 手动点
+     * 重启。keeper 补的就是这段空白 —— 不改旧机制的任何行为，只看护。
+     *
+     * <p><b>为什么是有界的</b>：无限重拉会在「引擎起不来」的真实故障下变成重启风暴
+     * （每次冷启动还要跑 repair-profile，实测 6~90 秒不等），把日志刷成灾难现场。
+     * 3 次退避（15s/45s/90s）用尽后停手等用户，引擎恢复（probe 重新应答）即复位。
+     *
+     * <p><b>与用户意图不打架</b>：只看护「已经成功跑起来过」的引擎
+     * （{@code state==STATE_RUNNING} 才动作）—— bootstrap 在途（STARTING/EXTRACTING）
+     * 绝不插手，失败态（ERROR）盲目重拉只会掩盖根因。用户显式关闭
+     * （stop action 写 {@code engineAutoStart=false}）后自愈同样停手。
+     *
+     * <p>探测用 {@link EngineProbe#check}（纯 Java loopback HTTP，毫秒级、零 su 开销），
+     * 连续 2 次 DOWN 才动手 —— 单次抖动（引擎 GC / 瞬时负载）不值得一次冷启动。
+     */
+    private void startKeeperIfDead() {
+        synchronized (this) {
+            if (keeper != null && keeper.isAlive()) {
+                return;
+            }
+            keeper = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    keepEngineAlive();
+                }
+            }, "dsh-keeper");
+            keeper.setDaemon(true);
+            keeper.start();
+        }
+    }
+
+    private void keepEngineAlive() {
+        final DshRuntime rt = DshRuntime.get();
+        int downStreak = 0;   // 连续 DOWN 次数（防抖）
+        int respawns = 0;     // 本轮 episode 已自愈次数（有界）
+        while (!stopping) {
+            try {
+                Thread.sleep(60000L);
+            } catch (InterruptedException e) {
+                return;
+            }
+            if (stopping) {
+                return;
+            }
+            int st = rt.getState();
+            if (st != DshRuntime.STATE_RUNNING) {
+                downStreak = 0;
+                continue;
+            }
+            EngineProbe.Health h = EngineProbe.check(1500);
+            boolean up = h.listening && h.code >= 200 && h.code < 500;
+            if (up) {
+                if (downStreak > 0 || respawns > 0) {
+                    DshLog.line("[keeper] engine back up (code=" + h.code
+                            + " latency=" + h.latencyMs + "ms)，自愈计数复位");
+                }
+                downStreak = 0;
+                respawns = 0;
+                continue;
+            }
+            downStreak++;
+            DshLog.line("[keeper] engine probe DOWN " + downStreak
+                    + " (code=" + h.code + " err=" + h.error + ")");
+            if (downStreak < 2) {
+                continue;
+            }
+            android.content.SharedPreferences sp =
+                    getSharedPreferences("dsh-shell", MODE_PRIVATE);
+            if (!sp.getBoolean("engineAutoStart", true)) {
+                DshLog.line("[keeper] engineAutoStart=false（用户显式关闭过），不自愈");
+                continue;
+            }
+            if (respawns >= 3) {
+                // 次数用尽后保持看守但不重拉：probe 恢复应答（用户手动修好）会复位 respawns。
+                continue;
+            }
+            respawns++;
+            long backoff = respawns == 1 ? 15000L : (respawns == 2 ? 45000L : 90000L);
+            DshLog.line("[keeper] 引擎死亡（连续 " + downStreak + " 次 DOWN），"
+                    + "第 " + respawns + "/3 次自愈，退避 " + backoff + "ms");
+            try {
+                Thread.sleep(backoff);
+            } catch (InterruptedException e) {
+                return;
+            }
+            if (stopping) {
+                return;
+            }
+            // 回收旧进程（killPersistedEngine 语义见其注释），再走与冷启动完全相同的
+            // bootstrap：复用判据会发现引擎已死，自然落到冷启动分支。
+            killPersistedEngine();
+            synchronized (this) {
+                if (worker == null || !worker.isAlive()) {
+                    stopping = false;
+                    worker = newBootstrapThread();
+                    worker.start();
+                }
+            }
+            downStreak = 0;
+        }
+        DshLog.line("[keeper] 服务进入 stopping，自愈线程退出");
     }
 
     private void bootstrap() {

@@ -1,17 +1,29 @@
 #!/usr/bin/env bash
 # Build the DeepSeek Harness Android APK on an arm64 Linux host.
+#
+# 2026-11-29 起工具路径全部可用环境变量覆盖（默认值不变，本地 arm64 流程零改动）：
+# GitHub Actions 的 ubuntu-latest 是 x86_64，官方 build-tools r34 zip（linux = x86_64
+# 原生二进制）自带 aapt2/zipalign/apksigner/d8，不需要 setup-toolchain.sh 的
+# arm64 deb 路径。云端用法见 .github/workflows/build-apk.yml。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 SDK="${DSH_SDK:-/tmp/opencode/sdk}"
 
-JDK="$SDK/jdk"
-BT="$SDK/bt/android-14"
-AAPT2="$SDK/x/usr/lib/android-sdk/build-tools/debian/aapt2"
-ZIPALIGN="$SDK/x/usr/lib/android-sdk/build-tools/debian/zipalign"
-ANDROID_JAR="$SDK/platform34/android-34/android.jar"
+JDK="${DSH_JDK:-$SDK/jdk}"
+BT="${DSH_BT:-$SDK/bt/android-14}"
+# Debian arm64 布局里 aapt2/zipalign 在 x/usr/lib/... 下；官方 build-tools zip 里
+# 两者就在 BT 根目录。云端用 DSH_AAPT2/DSH_ZIPALIGN 指到 $BT 下即可。
+AAPT2="${DSH_AAPT2:-$SDK/x/usr/lib/android-sdk/build-tools/debian/aapt2}"
+ZIPALIGN="${DSH_ZIPALIGN:-$SDK/x/usr/lib/android-sdk/build-tools/debian/zipalign}"
+ANDROID_JAR="${DSH_ANDROID_JAR:-$SDK/platform34/android-34/android.jar}"
+D8_JAR="${DSH_D8_JAR:-$BT/lib/d8.jar}"
+APKSIGNER_JAR="${DSH_APKSIGNER_JAR:-$BT/lib/apksigner.jar}"
 
-export LD_LIBRARY_PATH="$SDK/x/usr/lib/aarch64-linux-gnu/android:$SDK/x/usr/lib:$SDK/x/usr/lib/aarch64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# LD_LIBRARY_PATH 只为 Debian arm64 aapt2 的私有依赖（libpng16 等）服务；
+# 官方 build-tools 自带 lib64/ 不需要它。用 `${VAR-default}`（不带冒号）区分
+# 「显式置空」与「未设置」：云端 export DSH_LD_LIBRARY_PATH= 即走官方布局。
+export LD_LIBRARY_PATH="${DSH_LD_LIBRARY_PATH-$SDK/x/usr/lib/aarch64-linux-gnu/android:$SDK/x/usr/lib:$SDK/x/usr/lib/aarch64-linux-gnu}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export PATH="$JDK/bin:$PATH"
 
 OUT="$ROOT/out"
@@ -53,7 +65,7 @@ echo "==> [5/7] dexing"
 # ⚠️ 必须把 Shizuku 的 class 一并交给 d8：ShizukuProvider 要作为真实类打进 dex，
 # 否则 manifest 里声明的 provider 在运行时找不到实现（授权列表里也不会出现）。
 SHIZUKU_CLASSES="$(find "$ROOT/shizuku-libs" -name '*.jar' 2>/dev/null | tr '\n' ' ')"
-"$JDK/bin/java" -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 \
+"$JDK/bin/java" -cp "$D8_JAR" com.android.tools.r8.D8 \
   --lib "$ANDROID_JAR" --min-api 24 --output "$OUT/dex" \
   $SHIZUKU_CLASSES \
   $(find "$OUT/classes" -name '*.class')
@@ -70,11 +82,11 @@ if [ ! -f "$KS" ]; then
     -storepass dshdsh -keypass dshdsh \
     -dname "CN=DeepSeek Harness, OU=dsh, O=dsh, C=CN"
 fi
-"$JDK/bin/java" -jar "$BT/lib/apksigner.jar" sign \
+"$JDK/bin/java" -jar "$APKSIGNER_JAR" sign \
   --ks "$KS" --ks-key-alias dsh \
   --ks-pass pass:dshdsh --key-pass pass:dshdsh \
   --out "$OUT/dsh.apk" "$OUT/aligned.apk"
 
-"$JDK/bin/java" -jar "$BT/lib/apksigner.jar" verify --print-certs "$OUT/dsh.apk" | head -5
+"$JDK/bin/java" -jar "$APKSIGNER_JAR" verify --print-certs "$OUT/dsh.apk" | head -5
 ls -la "$OUT/dsh.apk"
 echo "DONE: $OUT/dsh.apk"

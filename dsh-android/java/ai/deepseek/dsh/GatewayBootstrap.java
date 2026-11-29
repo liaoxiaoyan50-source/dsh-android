@@ -125,9 +125,12 @@ public final class GatewayBootstrap {
             return known;
         }
         // 1. setup（幂等；已配置则跳过）
+        //    ⚠️ 响应形状随状态变化:未配置时 {"configured":false,"networks":[...]},
+        //    已配置后 {"running":true,"origin":"https://<ip>:3443",...} —— 有 origin
+        //    字段即视为已配置(2026-11-29 真机实测:只认 configured 会误判为未配置)。
         String setupResp = control(cookie, "/api/mobile-access/lan/setup", null);
         JSONObject setup = setupResp == null ? new JSONObject() : new JSONObject(setupResp);
-        boolean configured = setup.optBoolean("configured", false);
+        boolean configured = setup.has("origin") || setup.optBoolean("configured", false);
         if (!configured) {
             String address = pickNetwork(setup);
             if (address == null) {
